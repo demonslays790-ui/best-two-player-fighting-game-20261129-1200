@@ -39,6 +39,9 @@ export function createInput() {
     return {
       left: held.has(keys.left),
       right: held.has(keys.right),
+      // Press edges for directions: the double-tap dash and the select screen.
+      leftP: pressed.has(keys.left),
+      rightP: pressed.has(keys.right),
       jump: pressed.has(keys.jump),
       block: held.has(keys.block),
       jab: pressed.has(keys.jab),

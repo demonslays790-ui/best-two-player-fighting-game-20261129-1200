@@ -61,6 +61,8 @@ export function createAudio() {
     block() { tone(880, 0.09, 'square', 0.14, 620); tone(1320, 0.06, 'triangle', 0.1); },
     jump() { tone(280, 0.16, 'sine', 0.12, 620); },
     special() { tone(520, 0.25, 'sawtooth', 0.16, 140); noise(0.2, 0.2, 3200); },
+    super() { tone(180, 0.5, 'sawtooth', 0.3, 1400); tone(90, 0.6, 'sine', 0.5, 40); noise(0.4, 0.4, 2400); },
+    dash() { noise(0.12, 0.18, 2400); tone(420, 0.1, 'sine', 0.08, 700); },
     denied() { tone(220, 0.08, 'square', 0.08, 180); },
     bell() { tone(1240, 0.5, 'sine', 0.25); tone(1860, 0.4, 'sine', 0.12); },
     ko() { tone(90, 0.7, 'sine', 0.7, 30); noise(0.5, 0.55, 500); },

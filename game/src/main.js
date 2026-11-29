@@ -1,9 +1,10 @@
-// main.js — Ember Clash: the game loop and the match state machine.
-// Title -> round intro -> fight -> round end -> next round or match end.
-// The loop runs at a fixed 60 ticks a second; hitstop freezes the fighters
-// (never the render) for the frames a hit lands.
+// main.js — Ember Clash v2: the game loop and the match state machine.
+// Title -> character select -> round intro -> fight -> round end -> match end.
+// Four fighters to pick from, a super meter, combos, dashes, and a KO
+// slow-mo. The loop runs at a fixed 60 ticks a second; hitstop freezes the
+// fighters (never the render) for the frames a hit lands.
 
-import { makeFighter, FIGHTER_DEFS, ROUND_SECONDS, ROUNDS_TO_WIN } from './fighters.js';
+import { makeFighter, FIGHTER_DEFS, FIGHTER_ORDER, ROUND_SECONDS, ROUNDS_TO_WIN } from './fighters.js';
 import { createInput } from './input.js';
 import { updateFighter, updateProjectiles, maybeFireSpecial, resolvePush, tickTimer } from './combat.js';
 import { createAudio } from './audio.js';
@@ -18,11 +19,14 @@ const audio = createAudio();
 input.onFirstKey(() => audio.unlock());
 
 const game = {
-  phase: 'title', // title | intro | fight | roundEnd | matchEnd
+  phase: 'title', // title | select | intro | fight | roundEnd | matchEnd
+  sel: { p1: 0, p2: 1, p1Locked: false, p2Locked: false },
   round: 1,
   timerFrames: ROUND_SECONDS * 60,
   frame: 0,
   hitstop: 0,
+  freeze: 0, // KO slow-mo: the whole fight holds still for a beat
+  superFlash: 0, // gold wash frames after a super fires or lands
   shake: 0,
   banner: null,
   bannerT: 0,
@@ -50,6 +54,9 @@ const game = {
   spawnDamageNumber(x, y, dmg) {
     game.floaters.push({ x, y, text: `-${dmg}`, life: 40 });
   },
+  spawnFloater(x, y, text, color, big) {
+    game.floaters.push({ x, y, text, life: 55, color: color || '#ffd94d', big: !!big });
+  },
 };
 
 function spawnSparks(x, y, n, colors, scale = 1) {
@@ -69,6 +76,10 @@ function spawnSparks(x, y, n, colors, scale = 1) {
 /* ---------------- match flow ---------------- */
 
 function startMatch() {
+  game.fighters = [
+    makeFighter(FIGHTER_ORDER[game.sel.p1], 420, 1),
+    makeFighter(FIGHTER_ORDER[game.sel.p2], 860, -1),
+  ];
   game.fighters[0].wins = 0;
   game.fighters[1].wins = 0;
   game.round = 1;
@@ -78,15 +89,17 @@ function startMatch() {
 
 function startRound() {
   const [p1, p2] = game.fighters;
-  Object.assign(p1, makeFighter('kestrel', 420, 1), { wins: p1.wins });
-  Object.assign(p2, makeFighter('bramble', 860, -1), { wins: p2.wins });
+  const p1Id = p1.id;
+  const p2Id = p2.id;
+  Object.assign(p1, makeFighter(p1Id, 420, 1), { wins: p1.wins });
+  Object.assign(p2, makeFighter(p2Id, 860, -1), { wins: p2.wins });
   game.projectiles = [];
   game.particles = [];
   game.floaters = [];
   game.timerFrames = ROUND_SECONDS * 60;
   game.phase = 'intro';
   game.phaseT = 0;
-  setBanner(`ROUND ${game.round}`, null, '#ffffff');
+  setBanner(`ROUND ${game.round}`, `${p1.def.name} vs ${p2.def.name}`, '#ffffff');
 }
 
 function endRound(winner, reason) {
@@ -107,6 +120,7 @@ function endRound(winner, reason) {
     audio.play('bell');
   }
   game.shake = 10;
+  game.freeze = 24; // the KO lands, the world holds its breath for a beat
 }
 
 function endMatch(winner) {
@@ -121,6 +135,30 @@ function setBanner(text, sub, color) {
   game.banner = { text, sub, color, t: 0 };
 }
 
+/* ---------------- character select ---------------- */
+
+function updateSelect(keys) {
+  const sel = game.sel;
+  // P1: A/D moves the cursor, F locks in. P2: arrows move, comma locks in.
+  if (!sel.p1Locked) {
+    if (keys.p1.leftP) { sel.p1 = (sel.p1 + FIGHTER_ORDER.length - 1) % FIGHTER_ORDER.length; audio.play('jump'); }
+    if (keys.p1.rightP) { sel.p1 = (sel.p1 + 1) % FIGHTER_ORDER.length; audio.play('jump'); }
+    if (keys.p1.jab) { sel.p1Locked = true; audio.play('bell'); }
+  }
+  if (!sel.p2Locked) {
+    if (keys.p2.leftP) { sel.p2 = (sel.p2 + FIGHTER_ORDER.length - 1) % FIGHTER_ORDER.length; audio.play('jump'); }
+    if (keys.p2.rightP) { sel.p2 = (sel.p2 + 1) % FIGHTER_ORDER.length; audio.play('jump'); }
+    if (keys.p2.jab) { sel.p2Locked = true; audio.play('bell'); }
+  }
+  // Mirror matches are allowed: the same fighter twice settles old scores.
+  if (sel.p1Locked && sel.p2Locked) {
+    sel.lockT = (sel.lockT || 0) + 1;
+    if (sel.lockT > 45) startMatch();
+  } else {
+    sel.lockT = 0;
+  }
+}
+
 /* ---------------- update ---------------- */
 
 function update() {
@@ -132,6 +170,7 @@ function update() {
   }
   if (game.shake > 0) game.shake *= 0.88;
   if (game.shake < 0.5) game.shake = 0;
+  if (game.superFlash > 0) game.superFlash--;
 
   // Particles and damage numbers always animate, even in hitstop.
   for (const p of game.particles) { p.x += p.vx; p.y += p.vy; p.vy += 0.15; p.life--; p.rot += 0.1; }
@@ -140,17 +179,29 @@ function update() {
   game.floaters = game.floaters.filter((fl) => fl.life > 0);
   for (const f of game.fighters) if (f.hpFlash > 0) f.hpFlash--;
 
+  // KO slow-mo: everything holds still except the particles.
+  if (game.freeze > 0) { game.freeze--; return; }
+
   const enter = input.enterPressed();
   const mute = input.mutePressed();
   const keys = input.poll();
   if (mute) audio.toggleMute();
 
   if (game.phase === 'title') {
-    if (enter) { startMatch(); audio.play("bell"); }
+    if (enter) {
+      game.sel = { p1: 0, p2: 1, p1Locked: false, p2Locked: false };
+      game.phase = 'select';
+      game.phaseT = 0;
+      audio.play('bell');
+    }
+    return;
+  }
+  if (game.phase === 'select') {
+    updateSelect(keys);
     return;
   }
   if (game.phase === 'matchEnd') {
-    if (enter && game.phaseT > 30) startMatch();
+    if (enter && game.phaseT > 30) { game.phase = 'select'; game.phaseT = 0; game.sel = { p1: 0, p2: 1, p1Locked: false, p2Locked: false }; }
     return;
   }
   if (game.phase === 'intro') {
@@ -202,7 +253,7 @@ function loop(now) {
   requestAnimationFrame(loop);
 }
 
-// Screenshot staging: ?shot=title|fight|ko|clash renders a real game state.
+// Screenshot staging: ?shot=select|fight|ko|clash renders a real game state.
 // Test hook: window.__game exposes the live state for play-testing.
 window.__game = game;
 const shot = new URLSearchParams(location.search).get('shot');
